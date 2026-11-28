@@ -792,6 +792,7 @@ export class Engine {
   //     its tips come out under a hat pulled down to the brows (a pixie under a beanie);
   //   - at the temples, a strip too thin to read as hair.
   // shade(x, y) is the weight of the hair's shadow at a point under the hat: hair that the hat hides casts none.
+  // pm is the full press, and end, over the columns where the press eases out, the lowest row of the hair.
   hatCut(hairId, hatId, fit, zone, e, mask) {
     const k = `cut:${hairId}:${hatId}`;
     if (this.cache.has(k)) return this.cache.get(k);
@@ -845,7 +846,8 @@ export class Engine {
     };
     // under the hat: how much hair each column shows below the edge (pressed down by press)
     const edge = Float32Array.from(fit.clip);
-    const gone = new Uint8Array(N), cnt = new Int32Array(N), press = new Float32Array(N);
+    const gone = new Uint8Array(N), cnt = new Int32Array(N), press = new Float32Array(N), end = new Float32Array(N).fill(NaN);
+    let pm = 0; // the full press
     const xa = Math.max(Math.ceil(fit.xl), e.x), xb = Math.min(Math.floor(fit.xr), e.x + e.w - 1);
     const scan = () => {
       cnt.fill(0);
@@ -879,9 +881,32 @@ export class Engine {
       };
       const p = Math.min(need(zone.L, true), need(zone.R, false)), r2 = 16 * k1;
       if (p > 0) {
+        pm = p;
         for (let c = 0; c < N; c++) {
           const ds = Math.max(zone.L.lx - c, c - zone.R.lx); // how far outside a side's lowest point
           if (ds > -r2) press[c] = p * Math.min(1, 1 + ds / r2);
+        }
+        // the lowest hair of each column, where the press eases out (see the hair's map in compose): the lowest
+        // within 3 columns, then the mean over 7 (column by column its end came out as a staircase)
+        const low = new Float32Array(N).fill(NaN);
+        for (let c = Math.max(e.x, 0); c < Math.min(e.x + e.w, N); c++) {
+          if (!(press[c] > 0 && press[c] < p) && !(press[Math.max(c - 6, 0)] > 0 && press[Math.max(c - 6, 0)] < p)
+            && !(press[Math.min(c + 6, N - 1)] > 0 && press[Math.min(c + 6, N - 1)] < p)) continue;
+          const lx = c - e.x;
+          for (let ly = e.h - 1; ly >= 0; ly--) if (md[(ly * e.w + lx) * 4] > 128) { low[c] = e.y + ly; break; }
+        }
+        const r3 = Math.round(3 * k1);
+        const deep = new Float32Array(N).fill(NaN);
+        for (let c = 0; c < N; c++) {
+          let m = NaN;
+          for (let d = Math.max(-r3, -c); d <= Math.min(r3, N - 1 - c); d++) { const v = low[c + d]; if (v === v && !(m >= v)) m = v; }
+          deep[c] = m;
+        }
+        for (let c = 0; c < N; c++) {
+          if (!(press[c] > 0 && press[c] < p)) continue;
+          let a = 0, n = 0;
+          for (let d = Math.max(-r3, -c); d <= Math.min(r3, N - 1 - c); d++) { const v = deep[c + d]; if (v === v) { a += v; n++; } }
+          if (n) end[c] = a / n;
         }
       }
     }
@@ -972,7 +997,7 @@ export class Engine {
       const x0 = Math.min(gx | 0, GW - 2), y0 = Math.min(gy | 0, GW - 2), fx = gx - x0, fy = gy - y0, i = y0 * GW + x0;
       return (W[i] * (1 - fx) + W[i + 1] * fx) * (1 - fy) + (W[i + GW] * (1 - fx) + W[i + GW + 1] * fx) * fy;
     };
-    const cut = { edge, gone, press, shade, sL, sR };
+    const cut = { edge, gone, press, pm, end, shade, sL, sR };
     this.cache.set(k, cut);
     return cut;
   }
@@ -1959,7 +1984,7 @@ export class Engine {
         const { e, mask } = hairL;
         const hm = await this.img(`l/${this.fname(hatId)}.m.webp`);
         const zone = this.hatZone(t, hairId, hatId, fit, hm);
-        const { edge, gone, press, shade, sL, sR } = this.hatCut(hairDraw, hatId, fit, zone, e, mask);
+        const { edge, gone, press, pm, end, shade, sL, sR } = this.hatCut(hairDraw, hatId, fit, zone, e, mask);
         for (let c = 0; c < N; c++) if (press[c] > down) down = press[c];
         const md = man.layers[hairDraw].wm ? mask.data.subarray(2) : mask.data;
         own = (o) => {
@@ -1994,7 +2019,19 @@ export class Engine {
           }
           o[0] = xs;
           const cs = Math.round(xs);
-          if (cs >= 0 && cs < N) o[1] -= press[cs]; // short hair pressed down by the hat: what shows here lay higher
+          if (cs >= 0 && cs < N) { // short hair pressed down by the hat: what shows here lay higher
+            const pc = press[cs], ec = end[cs];
+            if (pc > 0 && pc < pm && ec === ec && o[1] > ec) {
+              // Where the press eases out (over 16 px inwards), the hair that shows only because it was pressed
+              // down, below the column's own lowest hair, fades with the press (by its fourth power: gone 8 px in),
+              // over 6 px below that lowest hair. In full, its lower end ran down across those columns as a slanting
+              // dark streak (the side hair of "Classic side part" under the cap, over the ear).
+              const r = (pc / pm) * (pc / pm), f = 1 - (1 - r * r) * Math.min(1, (o[1] - ec) / (6 * k1));
+              o[2] *= f;
+              if (o[4] === o[4]) o[4] *= f;
+            }
+            o[1] -= pc;
+          }
         };
       }
     }

@@ -3,6 +3,24 @@
 Every release is a git tag (vX.Y.Z) with a GitHub release that cannot change after it is published. What each
 number means is in README.md ("Versions").
 
+## 1.13.0
+
+The line where the face meets the hair, from a review of what remains of hats over hair. Every seed keeps its selection
+(test/identity.txt is unchanged); every avatar whose hair shows changes a little along its hairline; bald avatars and
+avatars in a hijab do not change.
+
+- The skin that the image model shaded beside the hair is a shadow on the face, as the model drew it, and no longer a
+  thin film of the hair's colour over the face. The line where the face meets the hair is drawn as the model drew it,
+  without steps or a smeared band ("Afro puffs", and every other hairstyle), and the temples beside the woman's eyes
+  keep no pale or grey strip ("Afro puffs", "Medium afro" and others).
+- "Short afro" and "Short curls": no ragged, see-through light patch at the temple.
+- No dark speck at the temple of six of the man's hairstyles ("Receding hairline", "Classic side part", "Slicked
+  back", "Fauxhawk", "Buzz cut", "Man bun"), and no dark spot beside the brow of "Short afro" on two face shapes.
+- Under the cap, short hair that comes out over the ear no longer ends in a slanting dark streak ("Classic side
+  part"): where the cap's press eases out, hair that shows only because it was pressed down fades out.
+- Avatar files: build ffe2480ace75 (the hair layers in every colour, and the manifest); the engine changed (the cap's
+  press).
+
 ## 1.12.0
 
 Two eyes from a review of what 1.11.0 left of the colours of closed and half-closed eyes. Every seed keeps its
