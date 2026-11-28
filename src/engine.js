@@ -28,8 +28,13 @@ function unit(seed, cat, opt) {
 // option that joins in a minor version waits here, so every seed keeps its selection; a major version can move it
 // into the draw. goatee_mustache (1.5.0) has the images that "goatee" had up to 1.4.0, under a name that says what
 // they show; "goatee" itself is now on the chin only. The other six tones of the Monk scale and light brown hair
-// (1.9.0) wait here too.
-const ON_REQUEST = { beard: ['goatee_mustache'], tone: [1, 3, 5, 6, 8, 10], hair_color: ['lightbrown'] };
+// (1.9.0) wait here too, and the three beards that 1.14.0 split off from others (pipeline/beards.py).
+const ON_REQUEST = { beard: ['goatee_mustache', 'goatee_mustache_strap', 'van_dyke_full', 'goatee_narrow'],
+  tone: [1, 3, 5, 6, 8, 10], hair_color: ['lightbrown'] };
+// An option that one face gained in a minor version waits the same way on that face only: a seed of that face keeps
+// its selection. "Van Dyke" on tM f4 (1.14.0): the model's own drawing failed the review; since 1.14.0 the face has
+// the one of face 3, laid on it by the face maps.
+const ON_REQUEST_FACE = { 'tM.f4': { beard: ['van_dyke'] } };
 
 // Weighted choice that stays put when a list grows: every option has its own fixed draw for the seed, and the
 // smallest draw divided by its weight wins (so an option is chosen with probability weight / total). Adding an
@@ -82,6 +87,12 @@ const TONE_W = { 7: { hair_color: { golden: 0.35, ginger: 0.35 }, eye: { green: 
 // The light hair colours, and the share of a beard's own dark brown kept under each where a beard has no recolour
 // of the model's (tuned by eye on full and short beards).
 const BEARD_MIX = { golden: 0.35, ginger: 0.2, lightbrown: 0.5 };
+// Stubble in a light hair colour (stubbleHairs): the share of its shadow map kept under its hairs (the shade between
+// them); the least darkening of the map that is hair (less is the rounding of its 8-bit file); and the bounds of the
+// face's light and shade carried into the hairs' colour.
+const STUBBLE_SHADE = 0.15, STUBBLE_QUANT = 0.01, STUBBLE_LIT = [0.5, 1.3];
+// The colour of a stubble's hairs in hair colour hc, from its entry (pipeline/beards.py), or null.
+const stubbleHair = (e, hc) => (e && e.hair && e.hair.rgb && e.hair.rgb[hc]) || null;
 // Hair behind the face (see Engine.hairBehind): rows of the fade in and out, px from an outline, and the reach of
 // the depths.
 const BEHIND_IN = 24, BEHIND_OUT = 40, BEHIND_EDGE = 3, BEHIND_DEPTH = 40, BEHIND_FADE = 8, FRONT_OUT = 3;
@@ -240,14 +251,16 @@ export function select(seed, man, overrides = {}) {
   const faces = options(man, t).face;
   s.face = overrides.face != null && faces.includes(overrides.face) ? overrides.face : pick(seed, 'face', even(faces));
   const op = options(man, t, s.face);
-  s.expr = pick(seed, 'expr', op.expr.map((e) => [e, EXPR_W[e] ?? 1]));
+  const waits = ON_REQUEST_FACE[`${t}.${s.face}`] || {};
+  const drawn = (cat, list) => (waits[cat] ? list.filter((v) => !waits[cat].includes(v)) : list);
+  s.expr = pick(seed, 'expr', drawn('expr', op.expr).map((e) => [e, EXPR_W[e] ?? 1]));
   s.tone = pick(seed, 'tone', even(op.tone));
   const byTone = (cat, v) => ((TONE_W[s.tone] || {})[cat] || {})[v] ?? 1; // the seed's own tone, not an override
   s.eye = pick(seed, 'eye', op.eye.map((e) => [e, (EYE_W[e] ?? 1) * byTone('eye', e)]));
   s.hair = pick(seed, 'hair', op.hair.map((h) => [h, h === 'bald' ? (masc ? 0.8 : 0.15) : 1]));
   s.hair_color = pick(seed, 'hair_color', op.hair_color.map((c) => [c, (HAIR_COLOR_W[c] ?? 2) * byTone('hair_color', c)]));
-  s.beard = pick(seed, 'beard', op.beard.map((b) => [b, b === 'none' ? 2 : 1]));
-  s.glasses = pick(seed, 'glasses', op.glasses.map((g) => [g, g === 'none' ? 3.5 : 1]));
+  s.beard = pick(seed, 'beard', drawn('beard', op.beard).map((b) => [b, b === 'none' ? 2 : 1]));
+  s.glasses = pick(seed, 'glasses', drawn('glasses', op.glasses).map((g) => [g, g === 'none' ? 3.5 : 1]));
   s.hat = pick(seed, 'hat', op.hat.map((h) => [h, h === 'none' ? 4.5 : 1]));
   s.cloth = pick(seed, 'cloth', even(op.cloth));
   s.cloth_color = pick(seed, 'cloth_color', even(op.cloth_color));
@@ -485,8 +498,10 @@ export class Engine {
       const beardDraw = exactBeard || bId;
       layer(L[beardDraw].s ? beardDraw : bId, ['s']);
       if (withExpr && tile(man.ewarp, ekey)) lut(`${t}.ewarp`);
-      layer(beardDraw, ['c', 'm']);
-      if (!exactBeard) lut(hairC);
+      if (!(s.hair_color in BEARD_MIX && stubbleHair(L[bId], s.hair_color))) {  // stubbleHairs: the face's files
+        layer(beardDraw, ['c', 'm']);
+        if (!exactBeard) lut(hairC);
+      }
     }
     const glId = s.glasses !== 'none' ? `${t}.${s.face}.g.${s.glasses}` : null;
     layer(glId, ['c', 'm', 's']);
@@ -554,6 +569,42 @@ export class Engine {
     }
     const res = { e, color: out, mask: m };
     this.colorCache.set(key, res, out.byteLength);
+    return res;
+  }
+
+  // Stubble in a light hair colour, as a layer of its hairs (colour and alpha, like layerColor's) in the box of the
+  // stubble (id) on face layer `base`. The model drew stubble dark brown over the bare face, and it is kept as the map
+  // that darkens the skin: how much of a pixel the hairs cover follows from how much the map darkens it, against
+  // how dark the hairs are next to the skin under them (hair.ratio); the colour is the one of the face's own light
+  // beards (hair.rgb), in the bare face's light and shade (its lightness against hair.mid, within STUBBLE_LIT). On
+  // the face's skin only. No file of its own: it is made from the stubble's map and the face's files.
+  async stubbleHairs(id, base, hc) {
+    const key = `hairs|${id}|${hc}`;
+    const hit = this.colorCache.get(key);
+    if (hit) return hit;
+    const e = this.man.layers[id], eb = this.man.layers[base], h = e.hair;
+    const [s, c, m] = await Promise.all([this.img(`l/${this.fname(id)}.s.webp`),
+      this.img(`l/${this.fname(base)}.c.webp`), this.img(`l/${this.fname(base)}.m.webp`)]);
+    const n = e.w * e.h, color = new Float32Array(n * 3), mask = { data: new Uint8ClampedArray(n * 4) };
+    const rgb = h.rgb[hc].map((v) => v / 255), cover = 1 - h.ratio;
+    for (let y = 0; y < e.h; y++) {
+      const by = e.y + y - eb.y;
+      if (by < 0 || by >= eb.h) continue;
+      for (let x = 0; x < e.w; x++) {
+        const bx = e.x + x - eb.x;
+        if (bx < 0 || bx >= eb.w) continue;
+        const i = y * e.w + x, p = i * 4, q = (by * eb.w + bx) * 4;
+        if (m.data[q] < 128) continue;
+        const dark = 1 - (0.2126 * s.data[p] + 0.7152 * s.data[p + 1] + 0.0722 * s.data[p + 2]) / 255;
+        if (dark <= STUBBLE_QUANT) continue;
+        mask.data[p] = Math.round(Math.min(1, dark / cover) * 255);
+        const y0 = (0.2126 * c.data[q] + 0.7152 * c.data[q + 1] + 0.0722 * c.data[q + 2]) / 255 / h.mid;
+        const lit = Math.min(STUBBLE_LIT[1], Math.max(STUBBLE_LIT[0], y0));
+        color[i * 3] = rgb[0] * lit; color[i * 3 + 1] = rgb[1] * lit; color[i * 3 + 2] = rgb[2] * lit;
+      }
+    }
+    const res = { e, color, mask };
+    this.colorCache.set(key, res, color.byteLength);
     return res;
   }
 
@@ -2075,21 +2126,24 @@ export class Engine {
       const em = expr ? await this.exprMap(t, s.face, s.expr) : null;
       const emBox = em ? this.box(man.layers[beardShadow], F, Array(4).fill(em.max + 2)) : null;
       const emMap = em ? (x, y, o) => em(x, y - F, o) : null;
-      // Stubble has no layer of its own: it is all in its shadow map, which multiplies the skin (every hair and
-      // the shade between them darken whatever skin tone is under them). The map is dark brown: under a light
-      // hair colour it is kept softer, as the shadow of light stubble, and under black hair nearly grey.
+      // Stubble has no layer of its own: it is all in its shadow map, which multiplies the skin (every hair and the
+      // shade between them darken whatever skin tone is under them); under black hair the map is nearly grey. A
+      // darkening cannot make light hair, so in a light colour the hairs are drawn in that colour (stubbleHairs)
+      // over STUBBLE_SHADE of the map; with no colour for it the map is kept softer, as the shadow of light stubble.
       // The shadow that a fuller beard casts was drawn for a dark beard: beside a light one its deep parts
       // (under the ends of a mustache) read as dark stains, so a light beard keeps a third of it.
       const light = s.hair_color in BEARD_MIX;
       const stubble = s.beard.startsWith('stubble');
-      const gain = !light ? 1 : stubble ? 0.6 : 0.33, sat = stubble && s.hair_color === 'black' ? 0.25 : 1;
+      const hairs = light && stubbleHair(man.layers[beardId], s.hair_color);
+      const gain = !light ? 1 : stubble ? (hairs ? STUBBLE_SHADE : 0.6) : 0.33;
+      const sat = stubble && s.hair_color === 'black' ? 0.25 : 1;
       cv.part = 'beard';
       if (em) await this.shadowMapped(cv, beardShadow, emMap, emBox, gain, sat);
       else await this.shadow(cv, beardShadow, F, gain, sat);
       cv.part = null;
       // Light beard colours from the colour map: the thin wash at the edge of a beard fades out (over skin it
       // reads as paint). The model's own light beard keeps its edge.
-      const alphaFn = !light || exactBeard ? null : (cx, cy, d, p) => {
+      const alphaFn = !light || exactBeard || hairs ? null : (cx, cy, d, p) => {
         const a = d[p] / 255;
         return a <= 0.1 ? 0 : a >= 0.45 ? 1 : (a - 0.1) / 0.35;
       };
@@ -2097,7 +2151,8 @@ export class Engine {
       // beard keeps only a little of the map's colour; the light maps read as paint, so a light beard keeps part
       // of its own darker colour (a blond man's beard is darker than his hair).
       const tune = s.hair_color === 'black' ? { sat: 0.25 } : light ? { mix: BEARD_MIX[s.hair_color] } : null;
-      const beard = await this.layerColor(beardDraw, exactBeard ? partMaps(null) : partMaps(hairC, tune));
+      const beard = hairs ? await this.stubbleHairs(beardId, `${t}.${s.face}.base`, s.hair_color)
+        : await this.layerColor(beardDraw, exactBeard ? partMaps(null) : partMaps(hairC, tune));
       const emDraw = em && exactBeard ? this.box(man.layers[beardDraw], F, Array(4).fill(em.max + 2)) : emBox;
       // beside the face, where hair behind it shows, the hair lies over the beard (as over everything else there)
       const off = shown ? (cx, cy) => 1 - shown[cy * N + cx] : null;

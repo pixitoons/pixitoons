@@ -3,6 +3,28 @@
 Every release is a git tag (vX.Y.Z) with a GitHub release that cannot change after it is published. What each
 number means is in README.md ("Versions").
 
+## 1.14.0
+
+Beards, from a review of what remained of them. Every seed keeps its selection (test/identity.txt is unchanged).
+Avatars change with "Goatee" on face shapes 1 and 2, "Van Dyke" on face shapes 1, 2 and 5, "Goatee with mustache" on
+face shapes 2 and 4, and stubble in golden blonde, ginger or light brown. With these three beards on the other face
+shapes the drawing is the same, encoded again in the file it now shares: a few levels of colour on some pixels, which
+do not show. No other avatar changes.
+
+- Three beards that the image model drew in two ways on different face shapes are each split into two options, every
+  one the same on all six face shapes: "Goatee with mustache" and the new "Goatee with mustache and jaw strap"
+  (`goatee_mustache_strap`, as faces 2 and 4 had it), "Van Dyke" and the new "Full Van Dyke" (`van_dyke_full`, as
+  faces 2 and 5 had it), "Goatee" (a broader patch at the foot of the chin) and the new "Narrow goatee"
+  (`goatee_narrow`, as faces 1 and 2 had it). On a face shape the model drew another way, an option is the drawing of
+  one face shape laid on that face by the face maps. The three new beards are chosen by name only.
+- "Van Dyke" is on the man's "Face 4" too (its own drawing had failed the review). On that face shape it is chosen by
+  name only, so the seeds of "Face 4" keep their selection.
+- Stubble in golden blonde, ginger and light brown is hair of that colour, in the light and shade of the face, and no
+  longer a grey-brown shadow; on a dark skin tone it shows. Dark brown and black stubble do not change.
+- Avatar files: build 7be911b63e70 (the files of the three split beards, which the two options of a face shape share,
+  "Van Dyke" on "Face 4", and the manifest); the engine changed (stubble hairs, and options chosen by name only on
+  one face shape).
+
 ## 1.13.0
 
 The line where the face meets the hair, from a review of what remains of hats over hair. Every seed keeps its selection
