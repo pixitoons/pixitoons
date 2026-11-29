@@ -168,12 +168,14 @@
   // shadows), coveredLeft (the most alpha left in without where the part covers the whole pixel, on a transparent
   // background), size } } }; for cloth also changed (pixels another garment colour changes) and changedOutside
   // (those of them the garment does not cover).
-  window.partsCheck = async (base, seed, size, names) => {
+  window.partsCheck = async (base, seed, size, names, over = {}) => {
     const a = await own.createAvatars({ base });
-    const sel = a.select(seed);
+    const sel = a.select(seed, over);
     const plain = await a.render(sel, { size, background: 'transparent' });
     const res = await a.render(sel, { size, background: 'transparent', parts: names });
-    const out = { seed, sel, same: await hex(plain.data) === await hex(res.data), parts: {} };
+    // stubble in a hair colour it has hairs for draws them (the others are only a shade of the skin)
+    const hairs = !!a.manifest.layers[`${sel.t}.${sel.face}.b.${sel.beard}`]?.hair?.rgb?.[sel.hair_color];
+    const out = { seed, sel, hairs, same: await hex(plain.data) === await hex(res.data), parts: {} };
     for (const name of names) {
       const pt = res.parts[name], cv = pt.cover, wo = pt.without.data, px = plain.data;
       let coverSum = 0, differ = 0, darkerOutside = 0, coveredLeft = 0;

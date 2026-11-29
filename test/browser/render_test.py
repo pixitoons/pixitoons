@@ -252,17 +252,22 @@ async def main():
               f"toCanvas: {w.get('canvas')}; define: {w.get('define')}")
 
         # 8. Parts: the picture stays the same, and cover, without and tones agree with it (at 512, as a host asks).
-        for seed in ('seed0', 'seed1', 'seed5', 'seed9', 'dana'):
-            pc = await page.evaluate('([base, seed, size, names]) => partsCheck(base, seed, size, names)',
-                                     [base, seed, 512, ['cloth', 'hair', 'beard', 'glasses', 'hat']])
+        # dana has light stubble in black, a shade of the skin; in golden blonde it has hairs.
+        for seed, over in (('seed0', {}), ('seed1', {}), ('seed5', {}), ('seed9', {}), ('dana', {}),
+                           ('dana', {'hair_color': 'golden'})):
+            pc = await page.evaluate('([base, seed, size, names, over]) => partsCheck(base, seed, size, names, over)',
+                                     [base, seed, 512, ['cloth', 'hair', 'beard', 'glasses', 'hat'], over])
+            seed = f"{seed} {over['hair_color']}" if over else seed
             sel = pc['sel']
             if not pc['same']:
                 problems.append(f'parts, {seed}: the picture differs from the render without parts')
             for name, r in pc['parts'].items():
                 where = f"parts, {seed} {name} ({sel[name]})"
-                # what of the part shows: a garment always; a beard, glasses or a hat unless "none" (stubble is
-                # only a shade of the skin); hair unless a hat hides it, so it is not foretold
-                shows = {'cloth': True, 'beard': sel['beard'] != 'none' and not sel['beard'].startswith('stubble'),
+                # what of the part shows: a garment always; a beard, glasses or a hat unless "none" (stubble only
+                # in a colour it has hairs for: else it is a shade of the skin); hair unless a hat hides it, so it is
+                # not foretold
+                stubble = sel['beard'].startswith('stubble')
+                shows = {'cloth': True, 'beard': sel['beard'] != 'none' and (not stubble or pc['hairs']),
                          'glasses': sel['glasses'] != 'none', 'hat': sel['hat'] != 'none'}.get(name, r['coverSum'] > 0)
                 if shows != (r['coverSum'] > 0) or shows != (r['tones'] is not None):
                     problems.append(f"{where}: cover sum {r['coverSum']}, tones {r['tones']}")

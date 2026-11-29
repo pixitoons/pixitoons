@@ -178,8 +178,8 @@ export async function createAvatars({ base, imageBytes, colorBytes } = {}) {
     // out and its shadows undone, as {width, height, data}: transparent (or the background) where the part was,
     // since what it covers is not drawn again (the head without its garment, for a body that wears it); tones:
     // {mean, dark, light} of the part as it shows, as '#rrggbb', or null when nothing of it shows (no such part, or
-    // stubble, which is only a shade of the skin)}. To see what lies under a beard, glasses or a hat instead,
-    // render again with it set to 'none' in overrides.
+    // stubble in dark brown or black, which is only a shade of the skin)}. To see what lies under a beard, glasses
+    // or a hat instead, render again with it set to 'none' in overrides.
     async render(seedOrSelection, { size, background, overrides, frame = true, parts } = {}) {
       const sel = selOf(seedOrSelection, overrides);
       if (background !== undefined) sel.bg = background;

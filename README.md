@@ -156,7 +156,7 @@ from `PARTS`: `'cloth'`, `'hair'`, `'beard'`, `'glasses'` and `'hat'`. For each 
   covers is not drawn again, so it is transparent there (or the background). With `'cloth'`: the head without its
   garment, for a body that wears it;
 - `tones`: `{ mean, dark, light }`, the colours of the part as it shows (`'#rrggbb'`), or `null` when nothing of it
-  shows: no such part, or stubble, which is only a shade of the skin.
+  shows: no such part, or stubble in dark brown or black, which is only a shade of the skin.
 
 ```js
 const r = await avatars.render('dana', { size: 512, background: 'transparent', parts: ['cloth'] });

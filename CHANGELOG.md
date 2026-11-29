@@ -19,11 +19,15 @@ do not show. No other avatar changes.
   one face shape laid on that face by the face maps. The three new beards are chosen by name only.
 - "Van Dyke" is on the man's "Face 4" too (its own drawing had failed the review). On that face shape it is chosen by
   name only, so the seeds of "Face 4" keep their selection.
-- Stubble in golden blonde, ginger and light brown is hair of that colour, in the light and shade of the face, and no
-  longer a grey-brown shadow; on a dark skin tone it shows. Dark brown and black stubble do not change.
-- Avatar files: build 7be911b63e70 (the files of the three split beards, which the two options of a face shape share,
-  "Van Dyke" on "Face 4", and the manifest); the engine changed (stubble hairs, and options chosen by name only on
-  one face shape).
+- Stubble in golden blonde, ginger and light brown is drawn in that colour, over the hairs of the dark brown stubble
+  and as dense, and no longer as a grey-brown shadow. Light stubble whose colour is not clearly darker than the skin
+  under it (on the middle and darker skin tones) is drawn as the separate short hairs of the heavy stubble, so that
+  it shows; heavy stubble in a colour close to the skin's (light brown on the middle skin tones) is drawn more as
+  its own separate hairs. With `parts: ['beard']`, stubble in these three colours has a cover and tones, the colours
+  of its hairs. Dark brown and black stubble do not change: only a shade of the skin, with no tones (`null`).
+- Avatar files: build 998d5682c6d9 (the files of the three split beards, which the two options of a face shape share,
+  "Van Dyke" on "Face 4", and the manifest); the engine changed (stubble colours, and options chosen by name only
+  on one face shape).
 
 ## 1.13.0
 

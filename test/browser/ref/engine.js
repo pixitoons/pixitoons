@@ -87,10 +87,24 @@ const TONE_W = { 7: { hair_color: { golden: 0.35, ginger: 0.35 }, eye: { green: 
 // The light hair colours, and the share of a beard's own dark brown kept under each where a beard has no recolour
 // of the model's (tuned by eye on full and short beards).
 const BEARD_MIX = { golden: 0.35, ginger: 0.2, lightbrown: 0.5 };
-// Stubble in a light hair colour (stubbleHairs): the share of its shadow map kept under its hairs (the shade between
-// them); the least darkening of the map that is hair (less is the rounding of its 8-bit file); and the bounds of the
-// face's light and shade carried into the hairs' colour.
+// Stubble in a light hair colour (stubbleHairs): the share of its shadow map kept under its hairs; the least
+// darkening of the map that is hair (less is the rounding of its 8-bit file); and the bounds of the face's light and
+// shade carried into the hairs' colour.
 const STUBBLE_SHADE = 0.15, STUBBLE_QUANT = 0.01, STUBBLE_LIT = [0.5, 1.3];
+// Light stubble over a skin not clearly lighter than its hair (stubbleAway above STRANDS_FROM: the hair less than
+// 0.3 of STUBBLE_AWAY darker than the skin, or lighter) is drawn as the strands of the heavy stubble's map, which
+// read there as light stubble: the share of the map's shade kept under them (STRANDS_SHADE, and up to STUBBLE_NEAR
+// more as hair and skin come alike in lightness); the share of a hair's darkness below which it is the haze between
+// the hairs and is left out; how much lighter the densest hair is, or darker (times how much lighter or darker the
+// hair is than the skin, up to 1 at a difference of lightness of STUBBLE_AWAY); and how much the thinner hairs fade
+// (their alpha to the power 1 + STUBBLE_SPARSE times how much lighter the hair is).
+const STRANDS_FROM = -0.3, STRANDS_SHADE = 0.1, STUBBLE_NEAR = 0.25, STUBBLE_HAZE = 0.35, STUBBLE_BRIGHTER = 0.9;
+const STUBBLE_DEEPER = 0.75, STUBBLE_AWAY = 0.15, STUBBLE_SPARSE = 1;
+// Heavy stubble in a colour close to the skin under it (light brown on the middle skin tones) hardly shows as a
+// colour, and is drawn the more as the strands of its map, told apart by their light and shade, the closer the
+// colours are: fully at a colour difference (CIELAB) of STUBBLE_LIKE[1] or less, not at all from STUBBLE_LIKE[0].
+// Those strands keep more of the map than light stubble's: only a hair's darkness below STUBBLE_HAZE_HEAVY is left out.
+const STUBBLE_LIKE = [16, 10], STUBBLE_HAZE_HEAVY = 0.1;
 // The colour of a stubble's hairs in hair colour hc, from its entry (pipeline/beards.py), or null.
 const stubbleHair = (e, hc) => (e && e.hair && e.hair.rgb && e.hair.rgb[hc]) || null;
 // Hair behind the face (see Engine.hairBehind): rows of the fade in and out, px from an outline, and the reach of
@@ -501,7 +515,7 @@ export class Engine {
       if (!(s.hair_color in BEARD_MIX && stubbleHair(L[bId], s.hair_color))) {  // stubbleHairs: the face's files
         layer(beardDraw, ['c', 'm']);
         if (!exactBeard) lut(hairC);
-      }
+      } else if (s.beard === 'stubble_light') layer(`${t}.${s.face}.b.stubble_heavy`, ['s']); // strands (compose)
     }
     const glId = s.glasses !== 'none' ? `${t}.${s.face}.g.${s.glasses}` : null;
     layer(glId, ['c', 'm', 's']);
@@ -572,35 +586,80 @@ export class Engine {
     return res;
   }
 
+  // How far the colour of dense stubble hair (id, hair colour hc) moves from the skin under it in skin tone `tone`:
+  // -1 darker (the hair darker than the skin by STUBBLE_AWAY of lightness or more), +1 lighter, and by degrees
+  // between, so that a skin tone a little lighter or darker changes it a little.
+  async stubbleAway(id, hc, tone) {
+    const skin = await this.stubbleSkin(id, tone), hair = this.man.layers[id].hair.rgb[hc].map((v) => v / 255);
+    const y = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    return Math.max(-1, Math.min(1, (y(hair) - y(skin)) / STUBBLE_AWAY));
+  }
+  // How close the colour of dense stubble hair (id, hair colour hc) is to the skin under it in skin tone `tone`: 0
+  // from STUBBLE_LIKE[0] of colour difference, 1 at STUBBLE_LIKE[1] or less, and by degrees between.
+  async stubbleLike(id, hc, tone) {
+    const a = lab(await this.stubbleSkin(id, tone)), b = lab(this.man.layers[id].hair.rgb[hc].map((v) => v / 255));
+    const d = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    return Math.max(0, Math.min(1, (STUBBLE_LIKE[0] - d) / (STUBBLE_LIKE[0] - STUBBLE_LIKE[1])));
+  }
+  // The skin under a stubble (id) in skin tone `tone`, as [r, g, b] from 0 to 1.
+  async stubbleSkin(id, tone) {
+    const e = this.man.layers[id], skin = e.hair.skin.map((v) => v / 255);
+    if (tone === this.man.options.base_tone) return skin;
+    const lut = await this.lut(`${e.t}.skin.${tone}`), out = new Float32Array(3);
+    if (!lut) return skin;
+    applyLut(lut, skin[0], skin[1], skin[2], out, 0);
+    return [out[0], out[1], out[2]];
+  }
+
   // Stubble in a light hair colour, as a layer of its hairs (colour and alpha, like layerColor's) in the box of the
-  // stubble (id) on face layer `base`. The model drew stubble dark brown over the bare face, and it is kept as the map
-  // that darkens the skin: how much of a pixel the hairs cover follows from how much the map darkens it, against
-  // how dark the hairs are next to the skin under them (hair.ratio); the colour is the one of the face's own light
-  // beards (hair.rgb), in the bare face's light and shade (its lightness against hair.mid, within STUBBLE_LIT). On
-  // the face's skin only. No file of its own: it is made from the stubble's map and the face's files.
-  async stubbleHairs(id, base, hc) {
-    const key = `hairs|${id}|${hc}`;
+  // stubble (id) on face layer `base`, under skin tone `tone`. The model drew stubble dark brown over the bare face,
+  // and it is kept as the map that darkens the skin: how dense the hairs are at a pixel follows from how much the map
+  // darkens it, against how dark the hairs are next to the skin under them (hair.ratio). The hairs are in the colour
+  // of the face's own light beards (hair.rgb), in the bare face's light and shade (its lightness against hair.mid,
+  // within STUBBLE_LIT), on the face's skin only.
+  // like (heavy stubble in a colour close to the skin, stubbleLike): its plain hairs mixed by that much with its
+  // strands, which leave out less of the map (STUBBLE_HAZE_HEAVY), in the light and shade of strands.
+  // strands (light stubble over a skin not clearly lighter than the hair, from the heavy stubble's map): the faint
+  // part of the darkening, the haze between the hairs, is left out (STUBBLE_HAZE), the denser the hair the lighter or
+  // the darker it is (STUBBLE_BRIGHTER, STUBBLE_DEEPER, by how much lighter or darker the hair is than the skin,
+  // stubbleAway), and the thinner hairs fade (STUBBLE_SPARSE), so that each hair stands apart.
+  // No file of its own: it is made from the stubble's map and the face's files.
+  async stubbleHairs(id, base, hc, tone, strands, like = 0) {
+    const L = this.man.layers, e = L[id], eb = L[base], h = e.hair;
+    const rgb = h.rgb[hc].map((v) => v / 255);
+    const away = strands || like ? await this.stubbleAway(id, hc, tone) : 0;
+    const mode = strands ? away.toFixed(3) : like ? `${like.toFixed(3)}|${away.toFixed(3)}` : 'plain';
+    const key = `hairs|${id}|${hc}|${mode}`;
     const hit = this.colorCache.get(key);
     if (hit) return hit;
-    const e = this.man.layers[id], eb = this.man.layers[base], h = e.hair;
     const [s, c, m] = await Promise.all([this.img(`l/${this.fname(id)}.s.webp`),
       this.img(`l/${this.fname(base)}.c.webp`), this.img(`l/${this.fname(base)}.m.webp`)]);
     const n = e.w * e.h, color = new Float32Array(n * 3), mask = { data: new Uint8ClampedArray(n * 4) };
-    const rgb = h.rgb[hc].map((v) => v / 255), cover = 1 - h.ratio;
-    for (let y = 0; y < e.h; y++) {
-      const by = e.y + y - eb.y;
+    const cover = 1 - h.ratio, sparse = 1 + STUBBLE_SPARSE * Math.max(0, away);
+    const tilt = away > 0 ? away * STUBBLE_BRIGHTER : away * STUBBLE_DEEPER;
+    for (let yy = 0; yy < e.h; yy++) {
+      const by = e.y + yy - eb.y;
       if (by < 0 || by >= eb.h) continue;
       for (let x = 0; x < e.w; x++) {
         const bx = e.x + x - eb.x;
         if (bx < 0 || bx >= eb.w) continue;
-        const i = y * e.w + x, p = i * 4, q = (by * eb.w + bx) * 4;
+        const i = yy * e.w + x, p = i * 4, q = (by * eb.w + bx) * 4;
         if (m.data[q] < 128) continue;
         const dark = 1 - (0.2126 * s.data[p] + 0.7152 * s.data[p + 1] + 0.0722 * s.data[p + 2]) / 255;
         if (dark <= STUBBLE_QUANT) continue;
-        mask.data[p] = Math.round(Math.min(1, dark / cover) * 255);
+        const dense = Math.min(1, dark / cover);
+        if (strands && dense <= STUBBLE_HAZE) continue;
+        // heavy stubble close to the skin: the plain hairs and its strands, mixed by how close (their colours with
+        // alpha multiplied in)
+        const ad = like ? Math.max(0, (dense - STUBBLE_HAZE_HEAVY) / (1 - STUBBLE_HAZE_HEAVY)) : 0;
+        const a = strands ? Math.pow((dense - STUBBLE_HAZE) / (1 - STUBBLE_HAZE), sparse)
+          : (1 - like) * dense + like * ad;
+        if (a <= 0) continue;
+        mask.data[p] = Math.round(a * 255);
         const y0 = (0.2126 * c.data[q] + 0.7152 * c.data[q + 1] + 0.0722 * c.data[q + 2]) / 255 / h.mid;
-        const lit = Math.min(STUBBLE_LIT[1], Math.max(STUBBLE_LIT[0], y0));
-        color[i * 3] = rgb[0] * lit; color[i * 3 + 1] = rgb[1] * lit; color[i * 3 + 2] = rgb[2] * lit;
+        const k = Math.min(STUBBLE_LIT[1], Math.max(STUBBLE_LIT[0], y0)) * (strands ? 1 + (dense - 0.5) * tilt
+          : like ? ((1 - like) * dense + like * ad * (1 + (dense - 0.5) * tilt)) / a : 1);
+        color[i * 3] = rgb[0] * k; color[i * 3 + 1] = rgb[1] * k; color[i * 3 + 2] = rgb[2] * k;
       }
     }
     const res = { e, color, mask };
@@ -1852,8 +1911,8 @@ export class Engine {
   // parts: names of PARTS to keep apart. The result then also has parts[name] = {cover: how much of each pixel the
   // part makes up in the picture (0 to 1, after everything drawn over it), without: the picture with the part cut
   // out and its shadows undone (what it covers is not drawn again, so it is transparent, or the background, where
-  // the part was), tones: its colours as they show (null when nothing of it shows: no such part, or stubble, which
-  // is only a shade of the skin)}. The picture itself is the same as without `parts`.
+  // the part was), tones: its colours as they show (null when nothing of it shows: no such part, or stubble in dark
+  // brown or black, which is only a shade of the skin)}. The picture itself is the same as without `parts`.
   async compose(s, { frame = true, parts: apart = null } = {}) {
     const man = this.man, N = this.N, t = s.t;
     for (const name of apart || []) if (!PARTS.includes(name)) throw new Error(`pixitoons: no part "${name}"; parts: ${PARTS.join(', ')}`);
@@ -2130,16 +2189,31 @@ export class Engine {
       // shade between them darken whatever skin tone is under them); under black hair the map is nearly grey. A
       // darkening cannot make light hair, so in a light colour the hairs are drawn in that colour (stubbleHairs)
       // over STUBBLE_SHADE of the map; with no colour for it the map is kept softer, as the shadow of light stubble.
+      // Light stubble over a skin not clearly lighter than its hair is drawn from the hairs of heavy stubble, kept
+      // apart and sparse (stubbleHairs, strands): its own fewer hairs read there as a faint film. Heavy stubble in a
+      // colour close to the skin's is drawn the more as its own strands, denser (stubbleLike). Both stubbles of a face
+      // are in one file, so the heavy one's map is asked for with the light one in a light colour, used or not.
       // The shadow that a fuller beard casts was drawn for a dark beard: beside a light one its deep parts
       // (under the ends of a mustache) read as dark stains, so a light beard keeps a third of it.
       const light = s.hair_color in BEARD_MIX;
       const stubble = s.beard.startsWith('stubble');
       const hairs = light && stubbleHair(man.layers[beardId], s.hair_color);
-      const gain = !light ? 1 : stubble ? (hairs ? STUBBLE_SHADE : 0.6) : 0.33;
+      const heavyId = hairs && s.beard === 'stubble_light' && has(`${t}.${s.face}.b.stubble_heavy`)
+        ? `${t}.${s.face}.b.stubble_heavy` : null;
+      if (heavyId) await this.img(`l/${this.fname(heavyId)}.s.webp`);
+      const away = heavyId ? await this.stubbleAway(heavyId, s.hair_color, s.tone) : -1;
+      const strands = away > STRANDS_FROM;
+      const like = hairs && s.beard === 'stubble_heavy' ? await this.stubbleLike(beardId, s.hair_color, s.tone) : 0;
+      const self = like ? await this.stubbleAway(beardId, s.hair_color, s.tone) : 0;
+      const shadowId = strands ? heavyId : beardShadow;
+      const shBox = em && strands ? this.box(man.layers[shadowId], F, Array(4).fill(em.max + 2)) : emBox;
+      const gain = !light ? 1 : stubble
+        ? (hairs ? (strands ? STRANDS_SHADE + STUBBLE_NEAR * (1 - Math.abs(away))
+          : STUBBLE_SHADE + like * (STRANDS_SHADE + STUBBLE_NEAR * (1 - Math.abs(self)) - STUBBLE_SHADE)) : 0.6) : 0.33;
       const sat = stubble && s.hair_color === 'black' ? 0.25 : 1;
       cv.part = 'beard';
-      if (em) await this.shadowMapped(cv, beardShadow, emMap, emBox, gain, sat);
-      else await this.shadow(cv, beardShadow, F, gain, sat);
+      if (em) await this.shadowMapped(cv, shadowId, emMap, shBox, gain, sat);
+      else await this.shadow(cv, shadowId, F, gain, sat);
       cv.part = null;
       // Light beard colours from the colour map: the thin wash at the edge of a beard fades out (over skin it
       // reads as paint). The model's own light beard keeps its edge.
@@ -2151,9 +2225,11 @@ export class Engine {
       // beard keeps only a little of the map's colour; the light maps read as paint, so a light beard keeps part
       // of its own darker colour (a blond man's beard is darker than his hair).
       const tune = s.hair_color === 'black' ? { sat: 0.25 } : light ? { mix: BEARD_MIX[s.hair_color] } : null;
-      const beard = hairs ? await this.stubbleHairs(beardId, `${t}.${s.face}.base`, s.hair_color)
+      const beard = hairs
+        ? await this.stubbleHairs(strands ? heavyId : beardId, `${t}.${s.face}.base`, s.hair_color, s.tone, strands,
+          like)
         : await this.layerColor(beardDraw, exactBeard ? partMaps(null) : partMaps(hairC, tune));
-      const emDraw = em && exactBeard ? this.box(man.layers[beardDraw], F, Array(4).fill(em.max + 2)) : emBox;
+      const emDraw = em && exactBeard ? this.box(man.layers[beardDraw], F, Array(4).fill(em.max + 2)) : shBox;
       // beside the face, where hair behind it shows, the hair lies over the beard (as over everything else there)
       const off = shown ? (cx, cy) => 1 - shown[cy * N + cx] : null;
       cv.part = 'beard';
@@ -2337,6 +2413,15 @@ function partTones(rgb, cov) {
     return hex(r / k, g / k, b / k);
   };
   return { mean: m, dark: mean((v) => v <= lo), light: mean((v) => v >= hi) };
+}
+
+// sRGB (0 to 1) to CIELAB (D65).
+function lab(c) {
+  const [r, g, b] = c.map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  const f = (t) => (t > 216 / 24389 ? Math.cbrt(t) : (24389 / 27 * t + 16) / 116);
+  const x = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047), y = f(0.2126 * r + 0.7152 * g + 0.0722 * b);
+  const z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
 }
 
 export function hexRgb(h) {
