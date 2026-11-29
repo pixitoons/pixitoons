@@ -340,6 +340,119 @@ function applyLut(L, r, g, b, out, o) {
   }
 }
 
+// ------------------------------------------------------------------ the temples beside hair
+// On a bald head the model lights the scalp and the temples: pale, near white, and a face layer keeps them so.
+// Beside hair it draws plain skin there (the edits), and the pale temple of a face showed beside the hair as a pale
+// band (the man's "Short afro" and "Short curls", most on face 4) and as a pale notch at the end of the brow (the
+// woman's long hairstyles on faces 2, 3, 4 and 6). So above the eyes, beside hair, the pale skin of a face layer
+// takes the plain skin around it (see plainNear); the hair's shadow map is measured against the face drawn so
+// (pipeline/extract.py, plain_near, which does the same).
+// TEMPLE_NEAR: in full within the first distance of hair (px), fading out by the second.
+// PALE: plain skin on the base tone (CIELAB: chroma at least `c`, a hue from h[0] to h[1] degrees, L* at least `l`,
+// no iris nor brow in it); a pixel is pale by how far its chroma is under `under` of that of the plain skin around it
+// (in full at `full` of it under that), as far as it is no darker than `dark` L* under that skin (a brow, a lash or
+// a shadow is no pale skin). The rows: from `up` px above the lowest row of the face's irises (its neutral layer),
+// the temples, to `down` px below it, beside the eyes, fading out over the last `fade` px; not in the eyes (EYE: around each iris an ellipse reaching out from its edge by that share
+// of its width at the sides and of its height above and below, its white and its lids, and fading in over the next
+// EYE[2] of its size). The plain skin around a pixel: on a grid of GRID px (see fillGrid).
+const TEMPLE_NEAR = [24, 48];
+const PALE = { c: 19, h: [39, 67], l: 50, under: 0.85, full: 0.35, dark: 10, up: 240, down: 40, fade: 40 };
+const EYE = [1.0, 0.6, 0.3];
+const GRID = 8;
+// fillGrid: a cell with FILL_MIN samples or more takes their mean; another the mean of the cells around it, weighed
+// by a Gaussian of FILL_SIGMA cells, the first that weighs FILL_MIN samples or more (none: NaN).
+const FILL_MIN = 8, FILL_SIGMA = [1, 2, 4, 8, 16];
+
+function labOf(r, g, b, out) {
+  const R = curve(LIN_T, r), G = curve(LIN_T, g), B = curve(LIN_T, b);
+  const f = (t) => (t > 216 / 24389 ? Math.cbrt(t) : (24389 / 27 * t + 16) / 116);
+  const x = f((0.4124 * R + 0.3576 * G + 0.1805 * B) / 0.95047), y = f(0.2126 * R + 0.7152 * G + 0.0722 * B);
+  const z = f((0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883);
+  out[0] = 116 * y - 16; out[1] = 500 * (x - y); out[2] = 200 * (y - z);
+}
+
+// A Gaussian blur of a grid (gw x gh cells, nch values each) of sigma s cells, to 3 s, with nothing outside it.
+function blurGrid(a, gw, gh, nch, s) {
+  const r = Math.ceil(3 * s), k = new Float64Array(2 * r + 1);
+  for (let d = -r; d <= r; d++) k[d + r] = Math.exp(-(d * d) / (2 * s * s));
+  const t = new Float64Array(a.length), out = new Float64Array(a.length);
+  for (let y = 0; y < gh; y++) {
+    for (let x = 0; x < gw; x++) {
+      const d0 = Math.max(-r, -x), d1 = Math.min(r, gw - 1 - x);
+      for (let c = 0; c < nch; c++) {
+        let v = 0;
+        for (let d = d0; d <= d1; d++) v += k[d + r] * a[(y * gw + x + d) * nch + c];
+        t[(y * gw + x) * nch + c] = v;
+      }
+    }
+  }
+  for (let y = 0; y < gh; y++) {
+    const d0 = Math.max(-r, -y), d1 = Math.min(r, gh - 1 - y);
+    for (let x = 0; x < gw; x++) {
+      for (let c = 0; c < nch; c++) {
+        let v = 0;
+        for (let d = d0; d <= d1; d++) v += k[d + r] * t[((y + d) * gw + x) * nch + c];
+        out[(y * gw + x) * nch + c] = v;
+      }
+    }
+  }
+  return out;
+}
+
+// The mean of the samples of each cell of a grid (cnt: how many, sums: their sums, nch values each), filled in over
+// the cells with too few (see FILL_MIN). Returns Float32Array(gw * gh * nch), NaN where none is near enough. need:
+// the cells whose value is read (1; null: all): it stops once they all have one (a cell has the same value either
+// way; the others may be left NaN).
+function fillGrid(cnt, sums, gw, gh, nch, need = null) {
+  const n = gw * gh, out = new Float32Array(n * nch).fill(NaN);
+  let left = 0;
+  for (let i = 0; i < n; i++) {
+    if (cnt[i] >= FILL_MIN) for (let c = 0; c < nch; c++) out[i * nch + c] = sums[i * nch + c] / cnt[i];
+    else if (!need || need[i]) left++;
+  }
+  for (const s of FILL_SIGMA) {
+    if (!left) break;
+    const bc = blurGrid(cnt, gw, gh, 1, s), bs = blurGrid(sums, gw, gh, nch, s);
+    for (let i = 0; i < n; i++) {
+      if (out[i * nch] === out[i * nch] || bc[i] < FILL_MIN) continue;
+      for (let c = 0; c < nch; c++) out[i * nch + c] = bs[i * nch + c] / bc[i];
+      if (!need || need[i]) left--;
+    }
+  }
+  return out;
+}
+
+// A mask of cells (gw x gh) with the cells beside and across from each of its cells too.
+function growCells(m, gw, gh) {
+  const out = new Uint8Array(m.length);
+  for (let j = 0; j < gh; j++) {
+    for (let i = 0; i < gw; i++) {
+      if (!m[j * gw + i]) continue;
+      for (let dj = Math.max(0, j - 1); dj <= Math.min(gh - 1, j + 1); dj++) out.fill(1, dj * gw + Math.max(0, i - 1), dj * gw + Math.min(gw - 1, i + 1) + 1);
+    }
+  }
+  return out;
+}
+
+// The value at pixel (x, y) of a grid of cells of `step` px (gw x gh, nch values each), between the centres of the
+// four cells around it, leaving out cells without one (NaN). out[0] is NaN when all four have none.
+function gridAt(g, gw, gh, nch, step, x, y, out) {
+  const gx = Math.min(Math.max((x + 0.5) / step - 0.5, 0), gw - 1), gy = Math.min(Math.max((y + 0.5) / step - 0.5, 0), gh - 1);
+  const i0 = Math.floor(gx), j0 = Math.floor(gy), i1 = Math.min(i0 + 1, gw - 1), j1 = Math.min(j0 + 1, gh - 1);
+  const fx = gx - i0, fy = gy - j0;
+  let ws = 0;
+  for (let c = 0; c < nch; c++) out[c] = 0;
+  for (let q = 0; q < 4; q++) {
+    const i = q & 1 ? i1 : i0, j = q & 2 ? j1 : j0, b = (j * gw + i) * nch;
+    const wt = (q & 1 ? fx : 1 - fx) * (q & 2 ? fy : 1 - fy);
+    if (wt <= 0 || g[b] !== g[b]) continue;
+    ws += wt;
+    for (let c = 0; c < nch; c++) out[c] += wt * g[b + c];
+  }
+  if (ws < 1e-9) { out[0] = NaN; return; }
+  for (let c = 0; c < nch; c++) out[c] /= ws;
+}
+
 // ------------------------------------------------------------------ bounded caches
 // Least-recently-used cache with a byte budget: decoded layers are large (a 1024 px layer is 4 MB per image),
 // so an unbounded cache grows with every option a visitor tries until a phone's tab runs out of memory.
@@ -387,6 +500,7 @@ export function scaledManifest(man, k) {
     const out = { ...e, x, y, w: Math.ceil((e.x + e.w) * k) - x, h: Math.ceil((e.y + e.h) * k) - y };
     for (const key of ['tp', 'pt', 'pb']) if (e[key]) out[key] = prof(e[key]);
     if (e.neck != null) out.neck = e.neck * k;
+    if (e.plain) out.plain = { ...e.plain, x: e.plain.x * k, y: e.plain.y * k, step: e.plain.step * k };
     return out;
   });
   const grid = (g) => ({ ...g, x: g.x * k, y: g.y * k, step: g.step * k }); // offsets: scaled where they are read
@@ -485,10 +599,12 @@ export class Engine {
     if (hatId) layer(hatId, ['m']);
     if (hatId && hideHair && withExpr && tile(man.ewarp, ekey)) lut(`${t}.ewarp`);
     if (has(bId)) { layer(bId, ['m', 's']); if (withExpr && tile(man.ewarp, ekey)) lut(`${t}.ewarp`); }
-    // the face, its expression and eye colour (layerColor, rimLit, cheekFit)
+    // the face, its expression and eye colour (layerColor, rimLit, cheekFit); beside hair the template's own face too
+    // (plainNear)
     const baseId = `${t}.${s.face}.base`;
     lut(skin);
     layer(baseId, ['c', 'm']);
+    if (hairId) layer(`${t}.f1.base`, ['c', 'm']);
     if (L[baseId] && L[baseId].lt) layer(baseId, ['s'], true);
     if (withExpr) {
       layer(exprId, ['c', 'm']);
@@ -1517,6 +1633,251 @@ export class Engine {
     return { e: L.e, color, mask: L.mask };
   }
 
+  // Where the eyes of a face are (from the irises of its neutral layer baseId), once per face: `low` the last row of
+  // the pale map (PALE.down below the lowest row of an iris), and `eyes` the ellipses EYE makes around them ([centre x, centre y, half width, half height], in the
+  // frame without its shift). Null: no iris.
+  async eyesOf(baseId) {
+    const key = `eyes|${baseId}`;
+    if (!this.cache.has(key)) {
+      const p = this.img(`l/${this.fname(baseId)}.m.webp`).then((bm) => {
+        const be = this.man.layers[baseId], half = be.w / 2, bx = [[Infinity, Infinity, -1, -1], [Infinity, Infinity, -1, -1]];
+        for (let y = 0; y < be.h; y++) {
+          for (let x = 0; x < be.w; x++) {
+            if (bm.data[(y * be.w + x) * 4 + 2] < 128) continue;
+            const b = bx[x < half ? 0 : 1];
+            if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y;
+          }
+        }
+        const found = bx.filter((b) => b[2] >= 0);
+        const eyes = found.map(([x0, y0, x1, y1]) => {
+          const w = x1 - x0 + 1, h = y1 - y0 + 1;
+          return [be.x + x0 + w / 2, be.y + y0 + h / 2, w * (0.5 + EYE[0]), h * (0.5 + EYE[1])];
+        });
+        return found.length ? { low: Math.max(...found.map((b) => be.y + b[3] + 1)) + PALE.down * this.k, eyes } : null;
+      });
+      this.cache.set(key, p);
+      p.catch(() => { if (this.cache.get(key) === p) this.cache.delete(key); });
+    }
+    return this.cache.get(key);
+  }
+
+  // The pale skin of a face layer (see TEMPLE_NEAR, PALE), on the base tone, once per layer: `at` the pale pixels of
+  // the layer's rows down to the face's eyes (index y * w + x), `val` how pale (0 to 1, smoothed by a binomial of 5
+  // px), `cells` the cells of a grid of GRID px (gw x gh) that hold any of them, and `plain` the plain skin around
+  // them: its colour on that grid (filled in from around). With `dense` also `pz`, the smoothed paleness of every
+  // pixel of those rows. baseId: the face's neutral layer (see eyesOf). Null: no such rows.
+  async paleMap(id, baseId, dense = false) {
+    const key = `pale${dense ? 'd' : ''}|${id}`, hit = this.colorCache.get(key);
+    if (hit !== undefined) return hit;
+    const e = this.man.layers[id], k = this.k, eyes = await this.eyesOf(baseId);
+    const [c, m] = await Promise.all([this.img(`l/${this.fname(id)}.c.webp`), this.img(`l/${this.fname(id)}.m.webp`)]);
+    const w = e.w, hz = eyes ? Math.min(e.h, Math.ceil(eyes.low - e.y)) : 0;
+    const y0 = eyes ? Math.max(0, Math.floor(eyes.low - (PALE.up + PALE.down) * k - e.y)) : 0;
+    let out = null;
+    if (hz > 0) {
+      const step = Math.max(1, Math.round(GRID * k)), gw = Math.ceil(w / step), gh = Math.ceil(hz / step);
+      const n = hz * w, Lv = new Float32Array(n), Cv = new Float32Array(n), on = new Uint8Array(n);
+      const cnt = new Float64Array(gw * gh), sums = new Float64Array(gw * gh * 2), cols = new Float64Array(gw * gh * 3);
+      const cd = c.data, md = m.data, brows = !!e.brows, h0 = Math.tan((PALE.h[0] * Math.PI) / 180);
+      const f = (t) => (t > 216 / 24389 ? Math.cbrt(t) : (24389 / 27 * t + 16) / 116);
+      for (let y = y0; y < hz; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = y * w + x, p = i * 4;
+          if (md[p] < 242) continue;
+          const r = cd[p] / 255, g = cd[p + 1] / 255, b = cd[p + 2] / 255;
+          const R = curve(LIN_T, r), G = curve(LIN_T, g), B = curve(LIN_T, b);
+          const fx = f((0.4124 * R + 0.3576 * G + 0.1805 * B) / 0.95047), fy = f(0.2126 * R + 0.7152 * G + 0.0722 * B);
+          const fz = f((0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883);
+          const L = 116 * fy - 16, A = 500 * (fx - fy), Bb = 200 * (fy - fz), C = Math.sqrt(A * A + Bb * Bb);
+          Lv[i] = L; Cv[i] = C; on[i] = 1;
+          if (C < PALE.c || L < PALE.l || md[p + 2] >= 13 || (brows && md[p + 3] >= 13) || A <= 0 || Bb < A * h0) continue;
+          if (Math.atan2(Bb, A) * (180 / Math.PI) > PALE.h[1]) continue;
+          const q = ((y / step) | 0) * gw + ((x / step) | 0);
+          cnt[q]++; sums[q * 2] += C; sums[q * 2 + 1] += L;
+          cols[q * 3] += r; cols[q * 3 + 1] += g; cols[q * 3 + 2] += b;
+        }
+      }
+      const opaque = new Uint8Array(gw * gh);
+      for (let i = 0; i < n; i++) if (on[i]) opaque[(((i / w) | 0) / step | 0) * gw + ((i % w) / step | 0)] = 1;
+      const ref = fillGrid(cnt, sums, gw, gh, 2, growCells(opaque, gw, gh)), cl = [0, 0];
+      let rmax = 0;
+      for (let q = 0; q < gw * gh; q++) if (ref[q * 2] > rmax) rmax = ref[q * 2];
+      const pz = new Float32Array(n), fade = PALE.fade * k, eyeRows = eyes.eyes.map(([, cy, , ay]) => [cy - ay * (1 + EYE[2]), cy + ay * (1 + EYE[2])]);
+      for (let y = y0; y < hz; y++) {
+        const Y = e.y + y + 0.5, zw = Math.min(1, Math.max(0, (eyes.low - Y) / fade));
+        if (zw <= 0) continue;
+        const nearEye = eyeRows.some(([y0, y1]) => Y > y0 && Y < y1);
+        for (let x = 0; x < w; x++) {
+          const i = y * w + x;
+          if (!on[i]) continue;
+          let ew = 1;
+          if (nearEye) {
+            const X = e.x + x + 0.5;
+            for (const [cx, cy, ax, ay] of eyes.eyes) {
+              const d = Math.hypot((X - cx) / ax, (Y - cy) / ay);
+              if (d < 1 + EYE[2]) ew = Math.min(ew, Math.max(0, (d - 1) / EYE[2]));
+            }
+            if (ew <= 0) continue;
+          }
+          const p = i * 4, iris = md[p + 2] / 255, brow = brows ? md[p + 3] / 255 : 0;
+          if (iris >= 1 || brow >= 1) continue;
+          if (Cv[i] >= PALE.under * rmax) continue; // paler than no reference could make it
+          gridAt(ref, gw, gh, 2, step, x, y, cl);
+          const Cr = cl[0], Lr = cl[1];
+          if (!(Cr > 0)) continue;
+          const v = Math.min(1, Math.max(0, (PALE.under * Cr - Cv[i]) / (PALE.full * Cr)));
+          if (v <= 0) continue;
+          pz[i] = v * Math.min(1, Math.max(0, (Lv[i] - (Lr - PALE.dark)) / 5)) * (1 - iris) * (1 - brow) * zw * ew;
+        }
+      }
+      // smoothed: a binomial of 5 px, along the rows, then the columns
+      const bk = [1 / 16, 4 / 16, 6 / 16, 4 / 16, 1 / 16], t = new Float32Array(n), sm = new Float32Array(n);
+      const rowOn = new Uint8Array(hz);
+      for (let y = y0; y < hz; y++) {
+        let any = false;
+        for (let x = 0; x < w && !any; x++) any = pz[y * w + x] > 0;
+        if (!any) continue;
+        rowOn[y] = 1;
+        for (let x = 0; x < w; x++) {
+          let v = 0;
+          for (let d = -2; d <= 2; d++) { const xx = x + d; if (xx >= 0 && xx < w) v += bk[d + 2] * pz[y * w + xx]; }
+          t[y * w + x] = v;
+        }
+      }
+      let count = 0;
+      for (let y = Math.max(0, y0 - 2); y < hz; y++) {
+        let any = false;
+        for (let yy = Math.max(0, y - 2); yy <= Math.min(hz - 1, y + 2); yy++) any = any || rowOn[yy] === 1;
+        if (!any) continue;
+        for (let x = 0; x < w; x++) {
+          let v = 0;
+          for (let d = -2; d <= 2; d++) { const yy = y + d; if (yy >= 0 && yy < hz) v += bk[d + 2] * t[yy * w + x]; }
+          sm[y * w + x] = v;
+          if (v > 1 / 255) count++;
+        }
+      }
+      const at = new Int32Array(count), val = new Float32Array(count), cells = new Uint8Array(gw * gh);
+      for (let i = 0, a = 0; i < n; i++) {
+        if (sm[i] <= 1 / 255) continue;
+        at[a] = i; val[a++] = sm[i];
+        const y = (i / w) | 0;
+        cells[((y / step) | 0) * gw + (((i - y * w) / step) | 0)] = 1;
+      }
+      const plain = fillGrid(cnt, cols, gw, gh, 3, growCells(cells, gw, gh));
+      out = { w, hz, step, gw, gh, at, val, cells, plain, pz: dense ? sm : null };
+    }
+    this.colorCache.set(key, out, out ? out.at.length * 8 + out.plain.length * 4 + (dense ? out.pz.length * 4 : 0) + 64 : 64);
+    return out;
+  }
+
+  // Beside hair, the pale skin of face layer L (see paleMap) takes the plain skin around it, after the skin tone's map
+  // (skin: its name, null on the base tone): in full within TEMPLE_NEAR[0] px of hair, fading out by TEMPLE_NEAR[1]
+  // px. hair: {plain, ref, refId, fm}. All of it as far as the hairstyle's edit drew the template's pale temple plain
+  // there (`plain`, its entry's: a grid of cells over the template's face, {x, y, step, w, h, v: percent per cell};
+  // null: nowhere; see pipeline/temples.py), and the rest as far as it is paler than the template's face beside the
+  // hair (the hair was made over that face): `ref` its pale skin (paleMap, dense, of the template's neutral layer
+  // `refId`); both at the point of the template's face that the face map `fm` takes the pixel to (null: the template's
+  // own face). cover: what the hair covers at a point (see partCover). How near hair is, is taken on the corners of
+  // the grid's cells, from the cover there and around. own: L is a copy of this call's own, which may be changed.
+  // Returns the layer so changed (or L itself: nothing pale beside hair).
+  async plainNear(L, id, baseId, skin, cover, own, hair) {
+    const pm = await this.paleMap(id, baseId), g = hair.plain, ref = hair.ref;
+    if (!pm || !pm.at.length || (!g && !ref)) return L;
+    const re = ref ? this.man.layers[hair.refId] : null, gv = g ? Float32Array.from(g.v, (v) => v / 100) : null;
+    const e = this.man.layers[id], k = this.k, { w, step, gw, gh } = pm;
+    const R = TEMPLE_NEAR[1] * k, R0 = TEMPLE_NEAR[0] * k, mg = Math.ceil(R / step);
+    // the corners of the cells with pale pixels (`want`), and the points around them within reach (`look`), where
+    // the cover is taken
+    const nw = gw + 1, cw = gw + 1 + 2 * mg, ch = gh + 1 + 2 * mg;
+    const want = new Uint8Array(nw * (gh + 1)), look = new Uint8Array(cw * ch), cov = new Float32Array(cw * ch);
+    for (let j = 0; j < gh; j++) {
+      for (let i = 0; i < gw; i++) {
+        if (!pm.cells[j * gw + i]) continue;
+        want[j * nw + i] = want[j * nw + i + 1] = want[(j + 1) * nw + i] = want[(j + 1) * nw + i + 1] = 1;
+      }
+    }
+    for (let j = 0; j <= gh; j++) {
+      for (let i = 0; i <= gw; i++) {
+        if (!want[j * nw + i]) continue;
+        for (let dj = 0; dj <= 2 * mg; dj++) look.fill(1, (j + dj) * cw + i, (j + dj) * cw + i + 2 * mg + 1);
+      }
+    }
+    for (let j = 0; j < ch; j++) {
+      for (let i = 0; i < cw; i++) if (look[j * cw + i]) cov[j * cw + i] = cover(e.x + (i - mg) * step, e.y + (j - mg) * step);
+    }
+    const offs = [];
+    for (let dj = -mg; dj <= mg; dj++) {
+      for (let di = -mg; di <= mg; di++) {
+        const f = Math.min(1, Math.max(0, (R - Math.hypot(di, dj) * step) / (R - R0)));
+        if (f > 0) offs.push(dj * cw + di, f);
+      }
+    }
+    const near = new Float32Array(nw * (gh + 1));
+    let any = false;
+    for (let j = 0; j <= gh; j++) {
+      for (let i = 0; i <= gw; i++) {
+        if (!want[j * nw + i]) continue;
+        const c0 = (j + mg) * cw + i + mg;
+        let best = 0;
+        for (let o = 0; o < offs.length && best < 1; o += 2) { const v = cov[c0 + offs[o]] * offs[o + 1]; if (v > best) best = v; }
+        near[j * nw + i] = best;
+        if (best > 0) any = true;
+      }
+    }
+    if (!any) return L;
+    let plain = pm.plain;
+    const lut = skin ? await this.lut(skin) : null;
+    if (lut) {
+      plain = new Float32Array(pm.plain.length);
+      for (let q = 0; q < plain.length; q += 3) {
+        if (pm.plain[q] === pm.plain[q]) applyLut(lut, pm.plain[q], pm.plain[q + 1], pm.plain[q + 2], plain, q);
+        else plain[q] = NaN;
+      }
+    }
+    // On the corners of the cells: the point of the template's face that each stands for (through the face map fm),
+    // and how plain the edit drew it there; between them in proportion. The template's own neutral face is no
+    // paler than itself.
+    const fm = hair.fm, o = new Float64Array(8), P = [0, 0, 0], sv = [0], self = id === hair.refId;
+    const nn = nw * (gh + 1), ntx = new Float32Array(nn), nty = new Float32Array(nn), ns = new Float32Array(nn);
+    for (let j = 0; j <= gh; j++) {
+      for (let i = 0; i <= gw; i++) {
+        const q = j * nw + i;
+        if (!near[q] && !(i && near[q - 1]) && !(j && near[q - nw]) && !(i && j && near[q - nw - 1])) continue;
+        let tx = e.x + i * step, ty = e.y + j * step;
+        if (fm) { o[0] = tx; o[1] = ty; fm(tx, ty, o); tx = o[0]; ty = o[1]; }
+        ntx[q] = tx; nty[q] = ty;
+        if (g) { gridAt(gv, g.w, g.h, 1, g.step, tx - g.x, ty - g.y, sv); ns[q] = sv[0] === sv[0] ? sv[0] : 0; }
+      }
+    }
+    const lerp = (A, n0, fx, fy) => (A[n0] * (1 - fx) + A[n0 + 1] * fx) * (1 - fy) + (A[n0 + nw] * (1 - fx) + A[n0 + nw + 1] * fx) * fy;
+    let color = own ? L.color : null;
+    for (let a = 0; a < pm.at.length; a++) {
+      const i = pm.at[a], y = (i / w) | 0, x = i - y * w, gx = x / step, gy = y / step, i0 = gx | 0, j0 = gy | 0;
+      const fx = gx - i0, fy = gy - j0, n0 = j0 * nw + i0;
+      const nr = lerp(near, n0, fx, fy);
+      if (nr <= 0) continue;
+      const s = g ? lerp(ns, n0, fx, fy) : 0;
+      let pt = 0;
+      if (ref && s < 1) { // how pale the template's face is at that point
+        let rx, ry;
+        if (self) { rx = x + e.x - re.x; ry = y + e.y - re.y; } else if (fm) {
+          rx = Math.round(lerp(ntx, n0, fx, fy)) - re.x; ry = Math.round(lerp(nty, n0, fx, fy)) - re.y;
+        } else { rx = x + e.x - re.x; ry = y + e.y - re.y; }
+        if (rx >= 0 && ry >= 0 && rx < ref.w && ry < ref.hz) pt = ref.pz[ry * ref.w + rx];
+      }
+      const v = pm.val[a], wt = nr * (s * v + (1 - s) * Math.max(0, v - pt));
+      if (wt <= 0) continue;
+      gridAt(plain, gw, gh, 3, step, x, y, P);
+      if (P[0] !== P[0]) continue;
+      if (!color) color = L.color.slice();
+      const q = i * 3;
+      color[q] += wt * (P[0] - color[q]);
+      color[q + 1] += wt * (P[1] - color[q + 1]);
+      color[q + 2] += wt * (P[2] - color[q + 2]);
+    }
+    return color ? { e: L.e, color, mask: L.mask } : L;
+  }
+
   // Expressions keep the cheeks and the jaw that the model drew. Headwear that wraps the face (the hijab) is made on
   // the neutral face, and its opening is the neutral outline: where it lies beside a cheek that came out thinner (a
   // dropped jaw pulls the cheeks in), that cheek is moved out to the neutral outline by the expression's cheek map (a
@@ -2022,11 +2383,20 @@ export class Engine {
     const coverFit = wraps.length ? await this.partCover(wraps) : null;
     const rim = s.tone === base ? null : (man.rim && man.rim[t]) || null;
     const baseId = `${t}.${s.face}.base`;
-    this.draw(cv, await this.rimLit(await this.layerColor(baseId, faceMapsOf(baseId)), baseId, rim, s.tone, cover),
-      { dy: F, alphaFn: below });
+    // the face layers: the rim of light (rimLit), and beside hair plain skin over their pale temples (plainNear,
+    // against the template's own face: its neutral layer)
+    const hairPart = parts.find((pt) => pt.hair), hairCover = hairPart ? await this.partCover([hairPart]) : null;
+    const refId = `${t}.f1.base`;
+    const hairPale = hairCover ? { plain: man.layers[hairId].plain || null, fm, refId,
+      ref: has(refId) ? await this.paleMap(refId, refId, true) : null } : null;
+    const faceLit = async (id) => {
+      const L0 = await this.layerColor(id, faceMapsOf(id)), L1 = await this.rimLit(L0, id, rim, s.tone, cover);
+      return hairPale ? this.plainNear(L1, id, baseId, skin, hairCover, L1 !== L0, hairPale) : L1;
+    };
+    this.draw(cv, await faceLit(baseId), { dy: F, alphaFn: below });
     let expr = null, cheeks = null;
     if (withExpr) {
-      expr = await this.rimLit(await this.layerColor(exprId, faceMapsOf(exprId)), exprId, rim, s.tone, cover);
+      expr = await faceLit(exprId);
       // its cheeks move out to the neutral outline only beside headwear that wraps the face (see cheekFit)
       cheeks = coverFit ? await this.cheekFit(t, s.face, s.expr, coverFit, F) : null;
       if (cheeks) this.drawCheeks(cv, expr, cheeks, F);

@@ -3,6 +3,32 @@
 Every release is a git tag (vX.Y.Z) with a GitHub release that cannot change after it is published. What each
 number means is in README.md ("Versions").
 
+## 1.15.0
+
+The temples beside the hair, from a review of what remained of the line where the face meets the hair. Every seed
+keeps its selection (test/identity.txt is unchanged). Avatars whose hair shows change at the temples on face shapes 2
+to 6, most on 3, 4 and 6; on face shape 1 only "Short afro" and "Short curls" change ("Pompadour" and "Short twists"
+by a few levels of colour on some pixels, which do not show). Bald avatars and avatars in a hijab do not change.
+
+- On a bald head the image model lights the scalp and the temples: pale, near white. Beside hair it draws them plain
+  as far as the hair shades them, which differs by hairstyle: plain beside "Short afro", plain above the eyes beside
+  "Short curls", and lit beside the eyes and beside most short hairstyles. The face shapes kept their own lit temples
+  beside any hair: a pale band at the temple beside "Short afro" and "Short curls" (most on face shape 4), a light
+  notch at the end of the brow beside the woman's long hairstyles (face shapes 2, 3, 4 and 6), and pale bands down
+  the sides of the face beside short or pulled-back hair ("High ponytail", "Top bun", "Space buns", "Crew cut" and
+  others, on face shapes 3, 4 and 6). Now the pale skin of a face beside hair takes the plain skin around it, as far
+  as that hairstyle's edit drew the template's temple plain there, and everywhere as far as it is paler than the
+  template's own face beside that hair.
+- A hairstyle whose edit drew the temple plain somewhere carries where, in its manifest entry (`plain`: a grid of
+  cells over the template's face), and its shadow map and its edge are measured against the template's face drawn
+  that way. Measured against the pale temple, its shadow was grey beside "Short afro" on face shape 4.
+- The cost: the first render of each face or expression layer with hair works out its pale skin once (about 40 ms
+  on a desktop processor once the code is warm), and a render with hair takes about 5 to 10 ms more. A render with
+  hair also reads the template's own face (`tM.f1.base` or `tF.f1.base`), which the hair behind the face already
+  needed: renders still ask for 3 to 13 files.
+- Avatar files: build 65a6935c786f (the files of 14 hairstyles at both sizes, the man's hair colour maps by one level
+  at most, and the manifest); the engine changed.
+
 ## 1.14.0
 
 Beards, from a review of what remained of them. Every seed keeps its selection (test/identity.txt is unchanged).
